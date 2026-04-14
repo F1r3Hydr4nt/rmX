@@ -211,33 +211,52 @@
   }
 
   async function runDeleteLoop() {
-    setStatus('Scrolling to bottom…');
-    await sleep(2000);
-    await scrollToBottom();
+    // Top-down approach: stay near scroll position 0 so X's virtual DOM always
+    // renders content. Delete the first actionable tweet, the feed shifts up,
+    // the next tweet appears. No virtualization gaps.
+    setStatus('Loading feed…');
+    window.scrollTo(0, 0);
+    await sleep(2500);
 
     let deleted = 0;
-    // Articles that survived a deletion attempt — context tweets we can't delete.
-    // Keyed by a stable identity so we skip them on every future iteration.
+    // Permanently skip articles we cannot delete (context tweets, others' posts).
     const skipped = new WeakSet();
+    // Track consecutive empty-DOM rounds to detect true completion.
+    let emptyRounds = 0;
 
-    // Pick the last article not already in the skip set
+    // Return the first article we haven't permanently skipped.
     function pickTarget() {
       const articles = document.querySelectorAll('article[data-testid="tweet"]');
-      for (let i = articles.length - 1; i >= 0; i--) {
+      for (let i = 0; i < articles.length; i++) {
         if (!skipped.has(articles[i])) return articles[i];
       }
       return null;
     }
 
     while (!window.__rmxStop) {
+      // Always reset to top so X renders content from the beginning of the timeline.
+      window.scrollTo(0, 0);
+      await sleep(1000);
+
       const article = pickTarget();
+
       if (!article) {
-        setStatus(`All done! Deleted ${deleted} item(s).`, '#00ba7c');
-        break;
+        // No actionable article visible. Scroll down a bit to trigger lazy load,
+        // then check again. After several empty rounds, declare done.
+        emptyRounds++;
+        if (emptyRounds >= 4) {
+          setStatus(`All done! Deleted ${deleted} item(s).`, '#00ba7c');
+          break;
+        }
+        setStatus(`Waiting for more posts to load… (${emptyRounds}/4)`);
+        window.scrollBy(0, window.innerHeight);
+        await sleep(2000);
+        continue;
       }
 
+      emptyRounds = 0;
       article.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      await sleep(600);
+      await sleep(700);
 
       if (window.__rmxStop) break;
 
@@ -247,71 +266,65 @@
 
       if (isRepost) {
         // ── Undo repost ────────────────────────────────────────────────────
-        setStatus(`Undoing repost ${deleted + 1}…`);
+        setStatus(`Undoing repost… (${deleted} deleted so far)`);
         const unretweetBtn = article.querySelector('button[data-testid="unretweet"]');
-        if (!unretweetBtn) {
-          skipped.add(article);
-          continue;
-        }
+        if (!unretweetBtn) { skipped.add(article); continue; }
+
         unretweetBtn.click();
         try {
           const confirmBtn = await waitForEl('[data-testid="unretweetConfirm"]', 2000);
           confirmBtn.click();
-        } catch { /* single-click was enough */ }
-        await waitForRemoval(article, 4000);
-        // If X kept the node (e.g. context tweet), mark it skipped
-        if (document.body.contains(article)) skipped.add(article);
+        } catch { /* no confirm needed */ }
+
+        await waitForRemoval(article, 5000);
+        if (document.body.contains(article)) {
+          skipped.add(article); // context tweet left behind — skip it
+          continue;
+        }
 
       } else {
         // ── Delete original post ───────────────────────────────────────────
-        setStatus(`Deleting post ${deleted + 1}…`);
+        setStatus(`Deleting post… (${deleted} deleted so far)`);
         const caretBtn = article.querySelector('button[data-testid="caret"]');
-        if (!caretBtn) {
-          skipped.add(article);
-          continue;
-        }
+        if (!caretBtn) { skipped.add(article); continue; }
+
         caretBtn.click();
 
-        // Wait for dropdown menu
         let deleteItem = null;
         try {
-          await waitForEl('[role="menu"]', 2000);
-          const menuItems = document.querySelectorAll('[role="menuitem"]');
-          for (const item of menuItems) {
+          await waitForEl('[role="menu"]', 2500);
+          for (const item of document.querySelectorAll('[role="menuitem"]')) {
             if (item.textContent.trim().toLowerCase() === 'delete') {
-              deleteItem = item;
-              break;
+              deleteItem = item; break;
             }
           }
         } catch {
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          await sleep(500);
+          await sleep(400);
           skipped.add(article);
           continue;
         }
 
         if (!deleteItem) {
-          // Not our post (context tweet) — close menu and permanently skip
+          // Someone else's post (e.g. the tweet being replied to) — skip forever
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          await sleep(500);
+          await sleep(400);
           skipped.add(article);
           continue;
         }
 
         deleteItem.click();
 
-        // Wait for confirmation dialog
         try {
           const confirmBtn = await waitForEl('[data-testid="confirmationSheetConfirm"]', 3000);
           confirmBtn.click();
         } catch {
-          setStatus(`No confirmation dialog appeared, skipping…`, '#f4212e');
-          await sleep(800);
+          await sleep(600);
+          skipped.add(article);
           continue;
         }
 
-        await waitForRemoval(article, 4000);
-        // If node is still there (e.g. X left context tweet), skip it
+        await waitForRemoval(article, 5000);
         if (document.body.contains(article)) {
           skipped.add(article);
           continue;
@@ -320,10 +333,7 @@
 
       deleted++;
       setStatus(`Deleted ${deleted} item(s)…`);
-      await sleep(800);
-
-      // Scroll back to bottom in case new posts loaded above
-      await scrollToBottom();
+      await sleep(600);
     }
 
     if (!window.__rmxStop) {
