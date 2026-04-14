@@ -3,25 +3,33 @@
   if (window.__rmxInjected) return;
   window.__rmxInjected = true;
 
+  // ── Read mode set by popup ────────────────────────────────────────────────
+  const { rmxMode } = await new Promise(r => chrome.storage.local.get('rmxMode', r));
+  const isDeleteMode = rmxMode === 'delete';
+
   // ── Overlay UI ────────────────────────────────────────────────────────────
+
+  const accentColor = isDeleteMode ? '#f4212e' : '#1d9bf0';
+  const title       = isDeleteMode ? 'rmX — Delete Activity' : 'rmX — Screenshot Archive';
+  const startLabel  = isDeleteMode ? 'Start Deleting' : 'Start Archive';
 
   const overlay = document.createElement('div');
   overlay.id = '__rmx-overlay';
   overlay.style.cssText = `
     position: fixed; bottom: 24px; right: 24px; z-index: 999999;
-    background: #0f1117; border: 1px solid #1d9bf0; border-radius: 14px;
+    background: #0f1117; border: 1px solid ${accentColor}; border-radius: 14px;
     padding: 16px 18px; width: 290px; font-family: system-ui, sans-serif;
     color: #e7e9ea; font-size: 13px; box-shadow: 0 4px 24px rgba(0,0,0,0.7);
   `;
   overlay.innerHTML = `
-    <div style="font-weight:700;color:#1d9bf0;margin-bottom:10px;font-size:14px;">rmX — Screenshot Archive</div>
+    <div style="font-weight:700;color:${accentColor};margin-bottom:10px;font-size:14px;">${title}</div>
     <div id="__rmx-status" style="color:#71767b;margin-bottom:12px;min-height:40px;word-break:break-word;">
       Checking host connection…
     </div>
     <button id="__rmx-start" style="
-      width:100%;padding:9px;background:#1d9bf0;color:#fff;border:none;
+      width:100%;padding:9px;background:${accentColor};color:#fff;border:none;
       border-radius:9999px;font-size:13px;font-weight:600;cursor:pointer;margin-bottom:6px;
-    " disabled>Start Archive</button>
+    " disabled>${startLabel}</button>
     <button id="__rmx-close" style="
       width:100%;padding:6px;background:transparent;border:1px solid #333;
       color:#71767b;border-radius:9999px;font-size:12px;cursor:pointer;
@@ -42,6 +50,7 @@
     overlay.remove();
     window.__rmxInjected = false;
     window.__rmxRunning = false;
+    window.__rmxStop = true;
   });
 
   // ── Helpers ───────────────────────────────────────────────────────────────
@@ -57,6 +66,43 @@
         else resolve(resp);
       });
     });
+  }
+
+  // Wait for an element matching selector to appear in the DOM
+  function waitForEl(selector, timeoutMs = 3000) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(selector);
+      if (existing) return resolve(existing);
+      const timer = setTimeout(() => { obs.disconnect(); reject(new Error(`Timeout waiting for ${selector}`)); }, timeoutMs);
+      const obs = new MutationObserver(() => {
+        const el = document.querySelector(selector);
+        if (el) { clearTimeout(timer); obs.disconnect(); resolve(el); }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    });
+  }
+
+  // Wait for a specific node to be removed from the DOM
+  function waitForRemoval(node, timeoutMs = 4000) {
+    return new Promise((resolve) => {
+      if (!document.body.contains(node)) return resolve();
+      const timer = setTimeout(() => { obs.disconnect(); resolve(); }, timeoutMs);
+      const obs = new MutationObserver(() => {
+        if (!document.body.contains(node)) { clearTimeout(timer); obs.disconnect(); resolve(); }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    });
+  }
+
+  // Scroll to absolute bottom, waiting until position stabilises
+  async function scrollToBottom() {
+    let last = -1;
+    while (true) {
+      window.scrollTo(0, document.body.scrollHeight);
+      await sleep(1500);
+      if (Math.round(window.scrollY) === Math.round(last)) break;
+      last = window.scrollY;
+    }
   }
 
   // ── Username & navigation ─────────────────────────────────────────────────
@@ -78,73 +124,195 @@
     return;
   }
 
-  // ── Check host connection ─────────────────────────────────────────────────
+  // ── Check host connection (only needed for archive mode) ──────────────────
 
-  let hostOk = false;
-  try {
-    await sendMsg({ type: 'ping' });
-    hostOk = true;
-  } catch (e) {
-    // ignore — will show install instructions
+  if (!isDeleteMode) {
+    let hostOk = false;
+    try {
+      await sendMsg({ type: 'ping' });
+      hostOk = true;
+    } catch (e) { /* ignore */ }
+
+    if (!hostOk) {
+      setStatus('Native host not running.\n\nRun: host\\install.bat <EXT_ID>\nthen reload the extension.', '#f4212e');
+      return;
+    }
+
+    const { rmxDownloadsBase } = await new Promise(r => chrome.storage.local.get('rmxDownloadsBase', r));
+    const downloadsBase = rmxDownloadsBase || 'C:/Users/honoh/Downloads';
+
+    setStatus(`Ready — will save to:\n${downloadsBase}/${username}/`);
+    startBtn.disabled = false;
+
+    startBtn.addEventListener('click', async () => {
+      if (window.__rmxRunning) return;
+      window.__rmxRunning = true;
+      startBtn.disabled = true;
+
+      setStatus('Waiting for feed to load…');
+      await sleep(3000);
+
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      let index = 0;
+
+      setStatus(`Archiving @${username}…`);
+
+      while (true) {
+        const filename = `${username}/${timestamp}_${pad(index)}.png`;
+        try {
+          await sendMsg({ type: 'captureAndSave', filename, downloadsBase });
+        } catch (e) {
+          setStatus(`Error: ${e.message}`, '#f4212e');
+          break;
+        }
+
+        index++;
+        setStatus(`Saved ${index} screenshot(s)\nscroll: ${Math.round(window.scrollY)}px`);
+
+        const prevScrollY = window.scrollY;
+        window.scrollBy(0, window.innerHeight);
+        await sleep(1800);
+
+        if (Math.round(window.scrollY) === Math.round(prevScrollY)) {
+          setStatus(`Done! ${index} screenshots saved to:\n${downloadsBase}/${username}/`, '#00ba7c');
+          startBtn.textContent = 'Start Again';
+          startBtn.disabled = false;
+          window.__rmxRunning = false;
+          break;
+        }
+      }
+    });
+
+    return; // archive mode wired up — done
   }
 
-  if (!hostOk) {
-    setStatus(
-      'Native host not running.\n\nRun: host\\install.bat <EXT_ID>\nthen reload the extension.',
-      '#f4212e'
-    );
-    startBtn.disabled = true;
-    return;
-  }
+  // ── DELETE MODE ───────────────────────────────────────────────────────────
 
-  // Get configured downloads base from storage (default to user's Downloads)
-  const { rmxDownloadsBase } = await new Promise(r =>
-    chrome.storage.local.get('rmxDownloadsBase', r)
-  );
-  const downloadsBase = rmxDownloadsBase || 'C:/Users/honoh/Downloads';
-
-  setStatus(`Ready — will save to:\n${downloadsBase}/${username}/`, '#71767b');
+  setStatus(`Ready to delete all activity for @${username}.\nThis cannot be undone.`);
   startBtn.disabled = false;
-
-  // ── Start button ──────────────────────────────────────────────────────────
 
   startBtn.addEventListener('click', async () => {
     if (window.__rmxRunning) return;
     window.__rmxRunning = true;
-    startBtn.disabled = true;
+    window.__rmxStop = false;
+    startBtn.textContent = 'Stop';
+    startBtn.style.background = '#333';
+    startBtn.removeEventListener('click', arguments.callee);
+    startBtn.addEventListener('click', () => { window.__rmxStop = true; setStatus('Stopping…'); });
 
-    setStatus('Waiting for feed to load…');
-    await sleep(3000);
+    setStatus('Scrolling to bottom…');
+    await sleep(2000);
+    await scrollToBottom();
 
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    let index = 0;
+    let deleted = 0;
 
-    setStatus(`Archiving @${username}…`);
-
-    while (true) {
-      const filename = `${username}/${timestamp}_${pad(index)}.png`;
-
-      try {
-        await sendMsg({ type: 'captureAndSave', filename, downloadsBase });
-      } catch (e) {
-        setStatus(`Error: ${e.message}`, '#f4212e');
+    while (!window.__rmxStop) {
+      // Find the last post in the DOM
+      const articles = document.querySelectorAll('article[data-testid="tweet"]');
+      if (articles.length === 0) {
+        setStatus(`All done! Deleted ${deleted} item(s).`, '#00ba7c');
         break;
       }
 
-      index++;
-      setStatus(`Saved ${index} screenshot(s)\nscroll: ${Math.round(window.scrollY)}px`);
+      const article = articles[articles.length - 1];
+      article.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      await sleep(600);
 
-      const prevScrollY = window.scrollY;
-      window.scrollBy(0, window.innerHeight);
-      await sleep(1800);
+      if (window.__rmxStop) break;
 
-      if (Math.round(window.scrollY) === Math.round(prevScrollY)) {
-        setStatus(`Done! ${index} screenshots saved to:\n${downloadsBase}/${username}/`, '#00ba7c');
-        startBtn.textContent = 'Start Again';
-        startBtn.disabled = false;
-        window.__rmxRunning = false;
-        break;
+      // Determine: repost or original post?
+      const socialCtx = article.querySelector('[data-testid="socialContext"]');
+      const isRepost = socialCtx && /repost/i.test(socialCtx.textContent);
+
+      if (isRepost) {
+        // ── Undo repost ────────────────────────────────────────────────────
+        setStatus(`Undoing repost ${deleted + 1}…`);
+        const unretweetBtn = article.querySelector('button[data-testid="unretweet"]');
+        if (!unretweetBtn) {
+          // Can't find button — skip by scrolling up a bit
+          setStatus(`Couldn't find unretweet button, skipping…`, '#f4212e');
+          window.scrollBy(0, -300);
+          await sleep(1000);
+          continue;
+        }
+        unretweetBtn.click();
+        // X shows a confirmation popover for unretweet — confirm it
+        try {
+          const confirmBtn = await waitForEl('[data-testid="unretweetConfirm"]', 2000);
+          confirmBtn.click();
+        } catch {
+          // No confirm dialog — single-click was enough
+        }
+        await waitForRemoval(article, 4000);
+
+      } else {
+        // ── Delete original post ───────────────────────────────────────────
+        setStatus(`Deleting post ${deleted + 1}…`);
+        const caretBtn = article.querySelector('button[data-testid="caret"]');
+        if (!caretBtn) {
+          setStatus(`Couldn't find more (…) button, skipping…`, '#f4212e');
+          window.scrollBy(0, -300);
+          await sleep(1000);
+          continue;
+        }
+        caretBtn.click();
+
+        // Wait for dropdown menu
+        let deleteItem = null;
+        try {
+          await waitForEl('[role="menu"]', 2000);
+          const menuItems = document.querySelectorAll('[role="menuitem"]');
+          for (const item of menuItems) {
+            if (item.textContent.trim().toLowerCase() === 'delete') {
+              deleteItem = item;
+              break;
+            }
+          }
+        } catch {
+          // Menu didn't appear — close and skip
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await sleep(500);
+          continue;
+        }
+
+        if (!deleteItem) {
+          // No delete option (e.g. reply to someone else's post) — close menu and skip
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await sleep(500);
+          // Remove from consideration by scrolling up
+          window.scrollBy(0, -300);
+          await sleep(800);
+          continue;
+        }
+
+        deleteItem.click();
+
+        // Wait for confirmation dialog
+        try {
+          const confirmBtn = await waitForEl('[data-testid="confirmationSheetConfirm"]', 3000);
+          confirmBtn.click();
+        } catch {
+          setStatus(`No confirmation dialog appeared, skipping…`, '#f4212e');
+          await sleep(800);
+          continue;
+        }
+
+        await waitForRemoval(article, 4000);
       }
+
+      deleted++;
+      setStatus(`Deleted ${deleted} item(s)…`);
+      await sleep(800);
+
+      // Scroll back to bottom in case new posts loaded above
+      await scrollToBottom();
     }
+
+    if (!window.__rmxStop) {
+      setStatus(`All done! Deleted ${deleted} item(s).`, '#00ba7c');
+    }
+    window.__rmxRunning = false;
+    startBtn.textContent = startLabel;
+    startBtn.style.background = accentColor;
   });
 })();

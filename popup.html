@@ -31,6 +31,9 @@
     }
     button:hover { background: #1a8cd8; }
     button:disabled { background: #222; color: #444; cursor: not-allowed; }
+    #deleteBtn { background: #f4212e; }
+    #deleteBtn:hover { background: #cc1a27; }
+    #deleteBtn:disabled { background: #222; color: #444; }
     #installNote {
       font-size: 11px; color: #71767b;
       background: #161b22; border: 1px solid #30363d;
@@ -50,6 +53,7 @@
   </div>
   <div id="installNote"></div>
   <button id="startBtn" disabled>Screenshot Archive</button>
+  <button id="deleteBtn" disabled>Delete Activity</button>
   <div id="status"></div>
   <script src="popup.js"></script>
 </body>

@@ -1,4 +1,5 @@
 const startBtn    = document.getElementById('startBtn');
+const deleteBtn   = document.getElementById('deleteBtn');
 const statusEl    = document.getElementById('status');
 const targetRow   = document.getElementById('targetRow');
 const hostDot     = document.getElementById('hostDot');
@@ -76,7 +77,10 @@ function sendMsg(msg) {
   if (hostOk) {
     hostDot.className = 'host-status host-ok';
     hostLabel.textContent = 'connected';
-    if (isX) startBtn.disabled = false;
+    if (isX && username) {
+      startBtn.disabled = false;
+      deleteBtn.disabled = false;
+    }
   } else {
     hostDot.className = 'host-status host-fail';
     hostLabel.textContent = 'not installed';
@@ -90,12 +94,13 @@ function sendMsg(msg) {
     startBtn.disabled = true;
   }
 
-  startBtn.addEventListener('click', async () => {
-    if (!tab) return;
-    setStatus('Injecting archiver…');
+  async function launchMode(mode) {
+    if (!tab || !username) return;
+    setStatus(`Injecting (${mode} mode)…`);
     try {
-      if (username && !tab.url.includes(`/${username}/with_replies`)) {
-        await chrome.tabs.update(tab.id, { url: `https://x.com/${username}/with_replies` });
+      const targetUrl = `https://x.com/${username}/with_replies`;
+      if (!tab.url.includes(`/${username}/with_replies`)) {
+        await chrome.tabs.update(tab.id, { url: targetUrl });
         setStatus('Navigating… overlay will appear in the tab.');
         await new Promise(resolve => {
           chrome.tabs.onUpdated.addListener(function listener(tabId, info) {
@@ -107,10 +112,14 @@ function sendMsg(msg) {
         });
         await new Promise(r => setTimeout(r, 1500));
       }
+      await chrome.storage.local.set({ rmxMode: mode });
       await injectOverlay(tab.id);
-      setStatus('Overlay injected — click Start Archive in the page.');
+      setStatus('Overlay injected — see the page.');
     } catch (e) {
       setStatus(`Error: ${e.message}`);
     }
-  });
+  }
+
+  startBtn.addEventListener('click', () => launchMode('archive'));
+  deleteBtn.addEventListener('click', () => launchMode('delete'));
 })();
