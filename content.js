@@ -196,7 +196,16 @@
 
   // ── DELETE MODE ───────────────────────────────────────────────────────────
 
-  setStatus(`Ready to delete all activity for @${username}.\nThis cannot be undone.`);
+  // Restore persisted count if this is a post-reload resume.
+  const { rmxDeleteState } = await new Promise(r => chrome.storage.local.get('rmxDeleteState', r));
+  const resumeCount = rmxDeleteState?.active ? (rmxDeleteState.count || 0) : 0;
+  const isResume = resumeCount > 0;
+
+  if (isResume) {
+    setStatus(`Resumed — ${resumeCount} deleted so far. Starting next batch…`);
+  } else {
+    setStatus(`Ready to delete all activity for @${username}.\nThis cannot be undone.`);
+  }
   startBtn.disabled = false;
 
   function onDeleteStart() {
@@ -207,8 +216,11 @@
     startBtn.textContent = 'Stop';
     startBtn.style.background = '#333';
     startBtn.addEventListener('click', () => { window.__rmxStop = true; setStatus('Stopping…'); });
-    runDeleteLoop();
+    runDeleteLoop(resumeCount);
   }
+
+  // Auto-start if resuming after a reload.
+  if (isResume) onDeleteStart();
 
   // Extract a stable tweet identity from an article node (survives DOM recycling).
   function getTweetId(article) {
@@ -231,12 +243,14 @@
     });
   }
 
-  async function runDeleteLoop() {
+  async function runDeleteLoop(startCount = 0) {
     setStatus('Loading feed…');
     window.scrollTo(0, 0);
     await sleep(2500);
 
-    let deleted = 0;
+    let deleted = startCount;
+    let deletedThisBatch = 0;
+    const RELOAD_EVERY = 4;
     // Skipped by stable tweet ID — survives X's virtual DOM node recycling.
     const skippedIds = new Set();
 
@@ -351,12 +365,28 @@
       }
 
       deleted++;
-      setStatus(`Deleted ${deleted} item(s)…`);
+      deletedThisBatch++;
+      setStatus(`Deleted ${deleted} total (${deletedThisBatch} this batch)…`);
       await sleep(600);
+
+      // Reload every RELOAD_EVERY deletions to reset X's feed state.
+      if (deletedThisBatch >= RELOAD_EVERY) {
+        setStatus(`Reloading page to refresh feed… (${deleted} deleted total)`);
+        await chrome.storage.local.set({
+          rmxDeleteState: { active: true, count: deleted },
+          rmxMode: 'delete'
+        });
+        await sleep(800);
+        location.reload();
+        return; // background.js will reinject content.js after load
+      }
     }
 
+    await chrome.storage.local.remove('rmxDeleteState');
     if (!window.__rmxStop) {
-      setStatus(`All done! Deleted ${deleted} item(s).`, '#00ba7c');
+      setStatus(`All done! Deleted ${deleted} item(s) total.`, '#00ba7c');
+    } else {
+      setStatus(`Stopped. Deleted ${deleted} item(s) total.`);
     }
     window.__rmxRunning = false;
     startBtn.textContent = startLabel;

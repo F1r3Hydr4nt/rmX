@@ -34,6 +34,25 @@ function callHost(msg) {
   });
 }
 
+// Auto-reinject content script after page reload during a delete session.
+chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  if (info.status !== 'complete') return;
+  if (!tab.url || (!tab.url.includes('x.com') && !tab.url.includes('twitter.com'))) return;
+
+  const { rmxDeleteState } = await chrome.storage.local.get('rmxDeleteState');
+  if (!rmxDeleteState?.active) return;
+
+  // Small delay to let the page settle before injecting.
+  await new Promise(r => setTimeout(r, 2000));
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => { window.__rmxInjected = false; window.__rmxRunning = false; }
+    });
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+  } catch (e) { /* tab may have navigated away */ }
+});
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'ping') {
     callHost({ cmd: 'ping' })
