@@ -1,8 +1,9 @@
-# rmX — X Account Screenshot Archiver
+# rmX — X Account Archiver & Activity Deleter
 
-A Chromium/Brave browser extension that automatically scrolls through an X (Twitter) account's **With Replies** timeline and saves a screenshot at each step — silently, with no download prompts.
+A Chromium/Brave browser extension with two modes:
 
-Screenshots are saved to `Downloads/<username>/` via a Python native messaging host, bypassing all browser download restrictions.
+- **Screenshot Archive** — scrolls through an X (Twitter) account's With Replies timeline and saves a screenshot at each step, silently, with no download prompts
+- **Delete Activity** — automatically deletes all posts and undoes all reposts on an account, working through the feed top-down with automatic page reloads to keep X's feed fresh
 
 ---
 
@@ -10,7 +11,7 @@ Screenshots are saved to `Downloads/<username>/` via a Python native messaging h
 
 - **Brave** or any Chromium-based browser
 - **Python 3.8+** ([python.org](https://www.python.org/downloads/))
-- **PyInstaller** (installed automatically in step 3)
+- **PyInstaller** (used once to build the native host binary)
 
 ---
 
@@ -60,27 +61,45 @@ The popup should now show a **green dot** next to "Host: connected".
 
 ## Usage
 
-1. Log into X in your browser
-2. Navigate to any X profile page (e.g. `x.com/username`)
-3. Click the **rmX** extension icon
-4. Click **Screenshot Archive**
-5. An overlay panel appears in the bottom-right of the tab
-6. Click **Start Archive** in the overlay
-7. The extension scrolls to the bottom of the With Replies timeline, saving a PNG at each step
-8. Screenshots are saved to `Downloads/<username>/` with no prompts
+### Screenshot Archive
+
+1. Log into X and navigate to a profile page (e.g. `x.com/username`)
+2. Click the **rmX** extension icon
+3. Click **Screenshot Archive**
+4. An overlay panel appears in the bottom-right of the tab
+5. Click **Start Archive** in the overlay
+6. The extension scrolls down the With Replies timeline, saving a PNG at each step
+7. Screenshots are saved to `Downloads/<username>/` — no save dialogs
+
+### Delete Activity
+
+1. Log into X and navigate to your own profile page
+2. Click the **rmX** extension icon
+3. Click **Delete Activity** (red button)
+4. An overlay panel appears in the tab
+5. Click **Start Deleting** in the overlay
+6. The extension works top-down through the With Replies feed:
+   - **Reposts** → clicks Undo Repost and confirms
+   - **Your posts** → clicks `…` → Delete → confirms
+   - **Others' posts** (reply context) → skipped automatically
+7. Every 4 deletions the page reloads automatically to keep X's feed in sync — progress is saved and the session resumes without any action needed
+8. Click **Stop** at any time to pause
 
 ---
 
 ## How it works
 
 ```
-content.js          — in-page overlay UI, scroll loop
-background.js       — captures tab screenshots, relays to native host
-host/rmx_host.py    — Python native messaging host, writes PNGs to disk
-host/dist/rmx_host.exe — compiled host binary (built by PyInstaller)
+content.js              — in-page overlay UI, archive scroll loop, delete loop
+background.js           — captures screenshots, relays to native host,
+                          auto-reinjection after reload during delete sessions
+host/rmx_host.py        — Python native messaging host source
+host/dist/rmx_host.exe  — compiled host binary (built by PyInstaller)
 ```
 
-The browser captures each viewport via `chrome.tabs.captureVisibleTab`, sends the base64 PNG to the Python host over Chrome's native messaging protocol (stdin/stdout), and Python writes it directly to disk — no `chrome.downloads` API involved, no save dialogs.
+**Screenshot Archive**: captures each viewport via `chrome.tabs.captureVisibleTab`, sends the base64 PNG to the Python host over Chrome's native messaging protocol (stdin/stdout), Python writes it directly to disk — no `chrome.downloads` API, no save dialogs.
+
+**Delete Activity**: pure DOM automation in the content script — no native host involved. Identifies tweets by their `/status/<id>` URL so skipped context tweets are remembered correctly across X's virtual DOM recycling. Auto-reloads every 4 deletions; `background.js` detects the reload and reinjjects the script to resume automatically.
 
 ---
 
@@ -93,10 +112,14 @@ The browser captures each viewport via `chrome.tabs.captureVisibleTab`, sends th
 
 **Popup shows "Host: error: timeout"**
 - The exe may have been blocked by antivirus — check Windows Defender and add an exclusion for `host/dist/rmx_host.exe`
-- Try running `host/dist/rmx_host.exe` directly in a terminal to see if it launches
+- Try running `host/dist/rmx_host.exe` directly in a terminal to verify it launches
+
+**Delete Activity stops early**
+- Make sure you are on your own profile page (not someone else's)
+- If X rate-limits you, wait a few minutes and click Start Deleting again — it will resume from where it left off
 
 **Target shows `@home` or other non-username**
-- Navigate to an actual X profile page first (e.g. `x.com/elonmusk`), then open the popup
+- Navigate to an actual X profile page first (e.g. `x.com/yourusername`), then open the popup
 
-**Re-installing after extension reload**
-- If the extension ID changes (e.g. you reloaded unpacked), re-run `install.bat <NEW_ID>`
+**Re-installing after the extension ID changes**
+- If the extension ID changes (e.g. after reloading unpacked), re-run `install.bat <NEW_ID>`
