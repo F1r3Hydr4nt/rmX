@@ -97,10 +97,18 @@
   // Scroll to absolute bottom, waiting until position stabilises
   async function scrollToBottom() {
     let last = -1;
+    let sameCount = 0;
     while (true) {
-      window.scrollTo(0, document.body.scrollHeight);
-      await sleep(1500);
-      if (Math.round(window.scrollY) === Math.round(last)) break;
+      const h = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+      window.scrollTo(0, h);
+      await sleep(1800);
+      const cur = Math.round(window.scrollY);
+      if (cur === Math.round(last)) {
+        sameCount++;
+        if (sameCount >= 2) break; // stable for two consecutive checks
+      } else {
+        sameCount = 0;
+      }
       last = window.scrollY;
     }
   }
@@ -191,15 +199,18 @@
   setStatus(`Ready to delete all activity for @${username}.\nThis cannot be undone.`);
   startBtn.disabled = false;
 
-  startBtn.addEventListener('click', async () => {
+  function onDeleteStart() {
     if (window.__rmxRunning) return;
     window.__rmxRunning = true;
     window.__rmxStop = false;
+    startBtn.removeEventListener('click', onDeleteStart);
     startBtn.textContent = 'Stop';
     startBtn.style.background = '#333';
-    startBtn.removeEventListener('click', arguments.callee);
     startBtn.addEventListener('click', () => { window.__rmxStop = true; setStatus('Stopping…'); });
+    runDeleteLoop();
+  }
 
+  async function runDeleteLoop() {
     setStatus('Scrolling to bottom…');
     await sleep(2000);
     await scrollToBottom();
@@ -314,5 +325,8 @@
     window.__rmxRunning = false;
     startBtn.textContent = startLabel;
     startBtn.style.background = accentColor;
-  });
+    startBtn.addEventListener('click', onDeleteStart);
+  }
+
+  startBtn.addEventListener('click', onDeleteStart);
 })();
