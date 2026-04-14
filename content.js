@@ -216,16 +216,26 @@
     await scrollToBottom();
 
     let deleted = 0;
+    // Articles that survived a deletion attempt — context tweets we can't delete.
+    // Keyed by a stable identity so we skip them on every future iteration.
+    const skipped = new WeakSet();
+
+    // Pick the last article not already in the skip set
+    function pickTarget() {
+      const articles = document.querySelectorAll('article[data-testid="tweet"]');
+      for (let i = articles.length - 1; i >= 0; i--) {
+        if (!skipped.has(articles[i])) return articles[i];
+      }
+      return null;
+    }
 
     while (!window.__rmxStop) {
-      // Find the last post in the DOM
-      const articles = document.querySelectorAll('article[data-testid="tweet"]');
-      if (articles.length === 0) {
+      const article = pickTarget();
+      if (!article) {
         setStatus(`All done! Deleted ${deleted} item(s).`, '#00ba7c');
         break;
       }
 
-      const article = articles[articles.length - 1];
       article.scrollIntoView({ behavior: 'smooth', block: 'center' });
       await sleep(600);
 
@@ -240,30 +250,24 @@
         setStatus(`Undoing repost ${deleted + 1}…`);
         const unretweetBtn = article.querySelector('button[data-testid="unretweet"]');
         if (!unretweetBtn) {
-          // Can't find button — skip by scrolling up a bit
-          setStatus(`Couldn't find unretweet button, skipping…`, '#f4212e');
-          window.scrollBy(0, -300);
-          await sleep(1000);
+          skipped.add(article);
           continue;
         }
         unretweetBtn.click();
-        // X shows a confirmation popover for unretweet — confirm it
         try {
           const confirmBtn = await waitForEl('[data-testid="unretweetConfirm"]', 2000);
           confirmBtn.click();
-        } catch {
-          // No confirm dialog — single-click was enough
-        }
+        } catch { /* single-click was enough */ }
         await waitForRemoval(article, 4000);
+        // If X kept the node (e.g. context tweet), mark it skipped
+        if (document.body.contains(article)) skipped.add(article);
 
       } else {
         // ── Delete original post ───────────────────────────────────────────
         setStatus(`Deleting post ${deleted + 1}…`);
         const caretBtn = article.querySelector('button[data-testid="caret"]');
         if (!caretBtn) {
-          setStatus(`Couldn't find more (…) button, skipping…`, '#f4212e');
-          window.scrollBy(0, -300);
-          await sleep(1000);
+          skipped.add(article);
           continue;
         }
         caretBtn.click();
@@ -280,19 +284,17 @@
             }
           }
         } catch {
-          // Menu didn't appear — close and skip
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
           await sleep(500);
+          skipped.add(article);
           continue;
         }
 
         if (!deleteItem) {
-          // No delete option (e.g. reply to someone else's post) — close menu and skip
+          // Not our post (context tweet) — close menu and permanently skip
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
           await sleep(500);
-          // Remove from consideration by scrolling up
-          window.scrollBy(0, -300);
-          await sleep(800);
+          skipped.add(article);
           continue;
         }
 
@@ -309,6 +311,11 @@
         }
 
         await waitForRemoval(article, 4000);
+        // If node is still there (e.g. X left context tweet), skip it
+        if (document.body.contains(article)) {
+          skipped.add(article);
+          continue;
+        }
       }
 
       deleted++;
