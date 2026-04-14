@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "rmX - X Account Archiver",
+  "version": "1.2.0",
+  "description": "Screenshot archive of X (Twitter) account replies",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "activeTab",
+    "storage",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://x.com/*",
+    "https://twitter.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "rmX Archiver"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

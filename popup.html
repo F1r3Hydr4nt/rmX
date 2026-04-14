@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>rmX Archiver</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      width: 300px;
+      padding: 16px;
+      background: #0f1117;
+      color: #e7e9ea;
+      margin: 0;
+    }
+    h2 { margin: 0 0 12px; font-size: 16px; color: #1d9bf0; }
+    .row { margin-bottom: 8px; font-size: 12px; color: #71767b; }
+    .row b { color: #e7e9ea; font-weight: 500; }
+    .host-status {
+      display: inline-block;
+      width: 8px; height: 8px; border-radius: 50%;
+      margin-right: 6px; vertical-align: middle;
+    }
+    .host-ok { background: #00ba7c; }
+    .host-fail { background: #f4212e; }
+    button {
+      width: 100%; padding: 10px;
+      background: #1d9bf0; color: #fff;
+      border: none; border-radius: 9999px;
+      font-size: 14px; font-weight: 600;
+      cursor: pointer; margin-bottom: 7px;
+    }
+    button:hover { background: #1a8cd8; }
+    button:disabled { background: #222; color: #444; cursor: not-allowed; }
+    #installNote {
+      font-size: 11px; color: #71767b;
+      background: #161b22; border: 1px solid #30363d;
+      border-radius: 8px; padding: 8px 10px;
+      margin-bottom: 10px; display: none;
+      word-break: break-all;
+    }
+    #status { font-size: 12px; color: #71767b; min-height: 20px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <h2>rmX — Screenshot Archive</h2>
+  <div class="row" id="targetRow">Target: detecting…</div>
+  <div class="row">
+    <span class="host-status" id="hostDot"></span>
+    Host: <b id="hostLabel">checking…</b>
+  </div>
+  <div id="installNote"></div>
+  <button id="startBtn" disabled>Screenshot Archive</button>
+  <div id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

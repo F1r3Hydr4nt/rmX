@@ -1,0 +1,7 @@
+host/build/
+host/dist/
+host/__pycache__/
+host/rmx_host.spec
+host/rmx_host_launcher.bat
+host/rmx_host.json
+.claude/
