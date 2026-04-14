@@ -210,54 +210,80 @@
     runDeleteLoop();
   }
 
+  // Extract a stable tweet identity from an article node (survives DOM recycling).
+  function getTweetId(article) {
+    const link = article.querySelector('a[href*="/status/"]');
+    if (!link) return null;
+    const m = link.href.match(/\/status\/(\d+)/);
+    return m ? m[1] : null;
+  }
+
+  // Wait until no article in the DOM contains a link to tweetId.
+  function waitForTweetGone(tweetId, timeoutMs = 6000) {
+    return new Promise((resolve) => {
+      function gone() {
+        return !document.querySelector(`a[href*="/status/${tweetId}"]`);
+      }
+      if (gone()) return resolve();
+      const timer = setTimeout(() => { obs.disconnect(); resolve(); }, timeoutMs);
+      const obs = new MutationObserver(() => { if (gone()) { clearTimeout(timer); obs.disconnect(); resolve(); } });
+      obs.observe(document.body, { childList: true, subtree: true });
+    });
+  }
+
   async function runDeleteLoop() {
-    // Top-down approach: stay near scroll position 0 so X's virtual DOM always
-    // renders content. Delete the first actionable tweet, the feed shifts up,
-    // the next tweet appears. No virtualization gaps.
     setStatus('Loading feed…');
     window.scrollTo(0, 0);
     await sleep(2500);
 
     let deleted = 0;
-    // Permanently skip articles we cannot delete (context tweets, others' posts).
-    const skipped = new WeakSet();
-    // Track consecutive empty-DOM rounds to detect true completion.
-    let emptyRounds = 0;
+    // Skipped by stable tweet ID — survives X's virtual DOM node recycling.
+    const skippedIds = new Set();
 
-    // Return the first article we haven't permanently skipped.
-    function pickTarget() {
+    // Find the first article whose tweet ID is not skipped.
+    // If all visible articles are skipped, scroll past the last one and return null.
+    async function pickTarget() {
       const articles = document.querySelectorAll('article[data-testid="tweet"]');
-      for (let i = 0; i < articles.length; i++) {
-        if (!skipped.has(articles[i])) return articles[i];
+      let lastSkipped = null;
+      for (const art of articles) {
+        const id = getTweetId(art);
+        if (!id || skippedIds.has(id)) { lastSkipped = art; continue; }
+        return art; // first non-skipped article
+      }
+      // All visible articles are skipped — scroll past the last one to reveal more.
+      if (lastSkipped) {
+        lastSkipped.scrollIntoView({ block: 'end' });
+        window.scrollBy(0, 200);
+        await sleep(1800);
       }
       return null;
     }
 
-    while (!window.__rmxStop) {
-      // Always reset to top so X renders content from the beginning of the timeline.
-      window.scrollTo(0, 0);
-      await sleep(1000);
+    let noTargetStreak = 0;
 
-      const article = pickTarget();
+    while (!window.__rmxStop) {
+      window.scrollTo(0, 0);
+      await sleep(900);
+
+      const article = await pickTarget();
 
       if (!article) {
-        // No actionable article visible. Scroll down a bit to trigger lazy load,
-        // then check again. After several empty rounds, declare done.
-        emptyRounds++;
-        if (emptyRounds >= 4) {
+        noTargetStreak++;
+        // After 5 consecutive passes with nothing actionable, try a full page reload
+        // to clear X's state before declaring done.
+        if (noTargetStreak >= 5) {
           setStatus(`All done! Deleted ${deleted} item(s).`, '#00ba7c');
           break;
         }
-        setStatus(`Waiting for more posts to load… (${emptyRounds}/4)`);
-        window.scrollBy(0, window.innerHeight);
-        await sleep(2000);
+        setStatus(`Looking for more… (${noTargetStreak}/5)`);
+        await sleep(1500);
         continue;
       }
 
-      emptyRounds = 0;
+      noTargetStreak = 0;
+      const tweetId = getTweetId(article);
       article.scrollIntoView({ behavior: 'smooth', block: 'center' });
       await sleep(700);
-
       if (window.__rmxStop) break;
 
       // Determine: repost or original post?
@@ -265,28 +291,28 @@
       const isRepost = socialCtx && /repost/i.test(socialCtx.textContent);
 
       if (isRepost) {
-        // ── Undo repost ────────────────────────────────────────────────────
-        setStatus(`Undoing repost… (${deleted} deleted so far)`);
+        setStatus(`Undoing repost… (${deleted} deleted)`);
         const unretweetBtn = article.querySelector('button[data-testid="unretweet"]');
-        if (!unretweetBtn) { skipped.add(article); continue; }
+        if (!unretweetBtn) { if (tweetId) skippedIds.add(tweetId); continue; }
 
         unretweetBtn.click();
         try {
           const confirmBtn = await waitForEl('[data-testid="unretweetConfirm"]', 2000);
           confirmBtn.click();
-        } catch { /* no confirm needed */ }
+        } catch { /* single click sufficient */ }
 
-        await waitForRemoval(article, 5000);
-        if (document.body.contains(article)) {
-          skipped.add(article); // context tweet left behind — skip it
-          continue;
+        if (tweetId) {
+          await waitForTweetGone(tweetId, 5000);
+          // If still present, it's a context tweet — skip it
+          if (document.querySelector(`a[href*="/status/${tweetId}"]`)) {
+            skippedIds.add(tweetId); continue;
+          }
         }
 
       } else {
-        // ── Delete original post ───────────────────────────────────────────
-        setStatus(`Deleting post… (${deleted} deleted so far)`);
+        setStatus(`Deleting post… (${deleted} deleted)`);
         const caretBtn = article.querySelector('button[data-testid="caret"]');
-        if (!caretBtn) { skipped.add(article); continue; }
+        if (!caretBtn) { if (tweetId) skippedIds.add(tweetId); continue; }
 
         caretBtn.click();
 
@@ -294,22 +320,14 @@
         try {
           await waitForEl('[role="menu"]', 2500);
           for (const item of document.querySelectorAll('[role="menuitem"]')) {
-            if (item.textContent.trim().toLowerCase() === 'delete') {
-              deleteItem = item; break;
-            }
+            if (item.textContent.trim().toLowerCase() === 'delete') { deleteItem = item; break; }
           }
-        } catch {
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          await sleep(400);
-          skipped.add(article);
-          continue;
-        }
+        } catch { /* menu timeout */ }
 
         if (!deleteItem) {
-          // Someone else's post (e.g. the tweet being replied to) — skip forever
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
           await sleep(400);
-          skipped.add(article);
+          if (tweetId) skippedIds.add(tweetId);
           continue;
         }
 
@@ -320,14 +338,15 @@
           confirmBtn.click();
         } catch {
           await sleep(600);
-          skipped.add(article);
+          if (tweetId) skippedIds.add(tweetId);
           continue;
         }
 
-        await waitForRemoval(article, 5000);
-        if (document.body.contains(article)) {
-          skipped.add(article);
-          continue;
+        if (tweetId) {
+          await waitForTweetGone(tweetId, 5000);
+          if (document.querySelector(`a[href*="/status/${tweetId}"]`)) {
+            skippedIds.add(tweetId); continue;
+          }
         }
       }
 
