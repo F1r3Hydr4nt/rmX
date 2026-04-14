@@ -222,20 +222,26 @@
   // Auto-start if resuming after a reload.
   if (isResume) onDeleteStart();
 
-  // Extract a stable tweet identity from an article node (survives DOM recycling).
+  // Stable tweet identity. Falls back to a synthetic dataset ID so articles
+  // without a /status/ link (e.g. ads, loading placeholders) can still be skipped.
   function getTweetId(article) {
     const link = article.querySelector('a[href*="/status/"]');
-    if (!link) return null;
-    const m = link.href.match(/\/status\/(\d+)/);
-    return m ? m[1] : null;
+    if (link) {
+      const m = link.href.match(/\/status\/(\d+)/);
+      if (m) return m[1];
+    }
+    // Assign a synthetic ID stored on the element — valid for this DOM session.
+    if (!article.dataset.rmxId) {
+      article.dataset.rmxId = 'rmx-' + Math.random().toString(36).slice(2);
+    }
+    return article.dataset.rmxId;
   }
 
-  // Wait until no article in the DOM contains a link to tweetId.
+  // Wait until no article contains a link to tweetId (real status IDs only).
   function waitForTweetGone(tweetId, timeoutMs = 6000) {
+    if (tweetId.startsWith('rmx-')) return Promise.resolve(); // synthetic — can't track
     return new Promise((resolve) => {
-      function gone() {
-        return !document.querySelector(`a[href*="/status/${tweetId}"]`);
-      }
+      const gone = () => !document.querySelector(`a[href*="/status/${tweetId}"]`);
       if (gone()) return resolve();
       const timer = setTimeout(() => { obs.disconnect(); resolve(); }, timeoutMs);
       const obs = new MutationObserver(() => { if (gone()) { clearTimeout(timer); obs.disconnect(); resolve(); } });
@@ -251,24 +257,12 @@
     let deleted = startCount;
     let deletedThisBatch = 0;
     const RELOAD_EVERY = 4;
-    // Skipped by stable tweet ID — survives X's virtual DOM node recycling.
     const skippedIds = new Set();
 
-    // Find the first article whose tweet ID is not skipped.
-    // If all visible articles are skipped, scroll past the last one and return null.
-    async function pickTarget() {
-      const articles = document.querySelectorAll('article[data-testid="tweet"]');
-      let lastSkipped = null;
-      for (const art of articles) {
-        const id = getTweetId(art);
-        if (!id || skippedIds.has(id)) { lastSkipped = art; continue; }
-        return art; // first non-skipped article
-      }
-      // All visible articles are skipped — scroll past the last one to reveal more.
-      if (lastSkipped) {
-        lastSkipped.scrollIntoView({ block: 'end' });
-        window.scrollBy(0, 200);
-        await sleep(1800);
+    // Return first non-skipped article currently in the DOM.
+    function pickTarget() {
+      for (const art of document.querySelectorAll('article[data-testid="tweet"]')) {
+        if (!skippedIds.has(getTweetId(art))) return art;
       }
       return null;
     }
@@ -276,21 +270,15 @@
     let noTargetStreak = 0;
 
     while (!window.__rmxStop) {
-      window.scrollTo(0, 0);
-      await sleep(900);
-
-      const article = await pickTarget();
+      const article = pickTarget();
 
       if (!article) {
         noTargetStreak++;
-        // After 5 consecutive passes with nothing actionable, try a full page reload
-        // to clear X's state before declaring done.
-        if (noTargetStreak >= 5) {
-          setStatus(`All done! Deleted ${deleted} item(s).`, '#00ba7c');
-          break;
-        }
-        setStatus(`Looking for more… (${noTargetStreak}/5)`);
-        await sleep(1500);
+        if (noTargetStreak >= 5) break; // truly done
+        setStatus(`Looking for more posts… (${noTargetStreak}/5)`);
+        // Scroll down to reveal content X hasn't rendered yet.
+        window.scrollBy(0, window.innerHeight);
+        await sleep(2000);
         continue;
       }
 
@@ -300,33 +288,29 @@
       await sleep(700);
       if (window.__rmxStop) break;
 
-      // Determine: repost or original post?
       const socialCtx = article.querySelector('[data-testid="socialContext"]');
       const isRepost = socialCtx && /repost/i.test(socialCtx.textContent);
 
       if (isRepost) {
         setStatus(`Undoing repost… (${deleted} deleted)`);
         const unretweetBtn = article.querySelector('button[data-testid="unretweet"]');
-        if (!unretweetBtn) { if (tweetId) skippedIds.add(tweetId); continue; }
+        if (!unretweetBtn) { skippedIds.add(tweetId); continue; }
 
         unretweetBtn.click();
         try {
           const confirmBtn = await waitForEl('[data-testid="unretweetConfirm"]', 2000);
           confirmBtn.click();
-        } catch { /* single click sufficient */ }
+        } catch { /* single click was enough */ }
 
-        if (tweetId) {
-          await waitForTweetGone(tweetId, 5000);
-          // If still present, it's a context tweet — skip it
-          if (document.querySelector(`a[href*="/status/${tweetId}"]`)) {
-            skippedIds.add(tweetId); continue;
-          }
+        await waitForTweetGone(tweetId, 5000);
+        if (!tweetId.startsWith('rmx-') && document.querySelector(`a[href*="/status/${tweetId}"]`)) {
+          skippedIds.add(tweetId); continue; // context tweet still present
         }
 
       } else {
         setStatus(`Deleting post… (${deleted} deleted)`);
         const caretBtn = article.querySelector('button[data-testid="caret"]');
-        if (!caretBtn) { if (tweetId) skippedIds.add(tweetId); continue; }
+        if (!caretBtn) { skippedIds.add(tweetId); continue; }
 
         caretBtn.click();
 
@@ -341,7 +325,7 @@
         if (!deleteItem) {
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
           await sleep(400);
-          if (tweetId) skippedIds.add(tweetId);
+          skippedIds.add(tweetId);
           continue;
         }
 
@@ -352,33 +336,30 @@
           confirmBtn.click();
         } catch {
           await sleep(600);
-          if (tweetId) skippedIds.add(tweetId);
+          skippedIds.add(tweetId);
           continue;
         }
 
-        if (tweetId) {
-          await waitForTweetGone(tweetId, 5000);
-          if (document.querySelector(`a[href*="/status/${tweetId}"]`)) {
-            skippedIds.add(tweetId); continue;
-          }
+        await waitForTweetGone(tweetId, 5000);
+        if (!tweetId.startsWith('rmx-') && document.querySelector(`a[href*="/status/${tweetId}"]`)) {
+          skippedIds.add(tweetId); continue;
         }
       }
 
       deleted++;
       deletedThisBatch++;
-      setStatus(`Deleted ${deleted} total (${deletedThisBatch} this batch)…`);
-      await sleep(600);
+      setStatus(`Deleted ${deleted} total…`);
 
-      // Reload every RELOAD_EVERY deletions to reset X's feed state.
+      // After each deletion, scroll back to top so X re-renders from the start.
+      window.scrollTo(0, 0);
+      await sleep(800);
+
       if (deletedThisBatch >= RELOAD_EVERY) {
-        setStatus(`Reloading page to refresh feed… (${deleted} deleted total)`);
-        await chrome.storage.local.set({
-          rmxDeleteState: { active: true, count: deleted },
-          rmxMode: 'delete'
-        });
-        await sleep(800);
+        setStatus(`Reloading to refresh feed… (${deleted} deleted total)`);
+        await chrome.storage.local.set({ rmxDeleteState: { active: true, count: deleted }, rmxMode: 'delete' });
+        await sleep(600);
         location.reload();
-        return; // background.js will reinject content.js after load
+        return;
       }
     }
 
