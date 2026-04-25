@@ -41,6 +41,14 @@
       margin-bottom: 10px; display: none;
       word-break: break-all;
     }
+    label { display: block; font-size: 11px; color: #71767b; margin: 8px 0 4px; }
+    #folderInput {
+      width: 100%; box-sizing: border-box;
+      background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+      color: #e7e9ea; font-size: 12px; padding: 6px 8px;
+      font-family: inherit; margin-bottom: 10px;
+    }
+    #folderInput:focus { outline: none; border-color: #1d9bf0; }
     #status { font-size: 12px; color: #71767b; min-height: 20px; margin-top: 4px; }
   </style>
 </head>
@@ -52,6 +60,8 @@
     Host: <b id="hostLabel">checking…</b>
   </div>
   <div id="installNote"></div>
+  <label for="folderInput">Save folder (a <code>/&lt;username&gt;</code> subfolder is added):</label>
+  <input id="folderInput" type="text" spellcheck="false" placeholder="C:/Users/honoh/Downloads" />
   <button id="startBtn" disabled>Screenshot Archive</button>
   <button id="deleteBtn" disabled>Delete Activity</button>
   <div id="status"></div>

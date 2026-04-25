@@ -5,6 +5,13 @@ const targetRow   = document.getElementById('targetRow');
 const hostDot     = document.getElementById('hostDot');
 const hostLabel   = document.getElementById('hostLabel');
 const installNote = document.getElementById('installNote');
+const folderInput = document.getElementById('folderInput');
+
+const DEFAULT_FOLDER = 'C:/Users/honoh/Downloads';
+
+function normalizeFolder(s) {
+  return (s || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+}
 
 function setStatus(text) { statusEl.textContent = text; }
 
@@ -53,6 +60,14 @@ function sendMsg(msg) {
   const isX = tab?.url && (tab.url.includes('x.com') || tab.url.includes('twitter.com'));
   const username = getUsername(tab?.url || '');
 
+  const { rmxDownloadsBase } = await chrome.storage.local.get('rmxDownloadsBase');
+  folderInput.value = rmxDownloadsBase || DEFAULT_FOLDER;
+  folderInput.addEventListener('change', async () => {
+    const v = normalizeFolder(folderInput.value);
+    folderInput.value = v;
+    await chrome.storage.local.set({ rmxDownloadsBase: v || DEFAULT_FOLDER });
+  });
+
   if (!tab || !isX) {
     targetRow.textContent = 'Navigate to x.com first';
     startBtn.disabled = true;
@@ -96,6 +111,9 @@ function sendMsg(msg) {
 
   async function launchMode(mode) {
     if (!tab || !username) return;
+    const folder = normalizeFolder(folderInput.value) || DEFAULT_FOLDER;
+    folderInput.value = folder;
+    await chrome.storage.local.set({ rmxDownloadsBase: folder });
     setStatus(`Injecting (${mode} mode)…`);
     try {
       const targetUrl = `https://x.com/${username}/with_replies`;

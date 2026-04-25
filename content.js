@@ -147,7 +147,7 @@
     }
 
     const { rmxDownloadsBase } = await new Promise(r => chrome.storage.local.get('rmxDownloadsBase', r));
-    const downloadsBase = rmxDownloadsBase || 'C:/Users/honoh/Downloads';
+    const downloadsBase = (rmxDownloadsBase || 'C:/Users/honoh/Downloads').replace(/\\/g, '/').replace(/\/+$/, '');
 
     setStatus(`Ready — will save to:\n${downloadsBase}/${username}/`);
     startBtn.disabled = false;
